@@ -51,7 +51,7 @@ nightshift is the missing piece: a small tool that turns *"a machine I can SSH i
 
 ## Quick start
 
-**Requirements:** Python 3.8+, `git` and `ssh` on your computer. Docker on the machine that does the work.
+**Requirements:** Python 3.9+, `git` and `ssh` on your computer. Docker on the machine that does the work.
 
 ```bash
 pipx install git+https://github.com/ccomkhj/nightshift     # or: uv tool install / pip install

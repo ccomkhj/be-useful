@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Give a coding agent a goal before bed. It works all night in a sandbox on your own machine and reports in the morning."
 readme = "README.md"
 license = { text = "Apache-2.0" }
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 dependencies = []
 keywords = ["ai", "agents", "claude-code", "codex", "sandbox", "ssh", "docker", "automation"]
 classifiers = [
