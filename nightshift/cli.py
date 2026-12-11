@@ -1,0 +1,530 @@
+"""nightshift command line."""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+from . import __version__, core
+from .core import NightshiftError, fmt_dur
+
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def c(text, code):
+    return "\033[%sm%s\033[0m" % (code, text) if COLOR else str(text)
+
+
+bold = lambda t: c(t, "1")
+dim = lambda t: c(t, "2")
+green = lambda t: c(t, "32")
+red = lambda t: c(t, "31")
+yellow = lambda t: c(t, "33")
+cyan = lambda t: c(t, "36")
+
+STATUS_STYLE = {
+    "succeeded": (green, "succeeded"), "running": (cyan, "running"), "starting": (cyan, "starting"),
+    "finishing": (cyan, "finishing"), "out_of_budget": (yellow, "out of budget"), "stalled": (yellow, "stalled"),
+    "blocked": (yellow, "blocked"), "stopped": (dim, "stopped"), "failed": (red, "failed"), "lost": (red, "lost"),
+    "unreachable": (red, "unreachable"),
+}
+
+
+def status_text(status, width=0):
+    fn, label = STATUS_STYLE.get(status, (dim, status))
+    return fn(label.ljust(width))
+
+
+def ok(msg):
+    print("  %s %s" % (green("✓"), msg))
+
+
+def say(msg):
+    if msg.startswith("  "):
+        print("    " + dim(msg.strip()))
+    else:
+        ok(msg)
+
+
+def progress(st):
+    items = [x["passed"] for x in st.get("checks") or []] + [x["passed"] for x in st.get("criteria") or []]
+    if not items:
+        return "-"
+    return "%d/%d" % (sum(1 for p in items if p), len(items))
+
+
+# ----------------------------------------------------------------------------
+# machine
+# ----------------------------------------------------------------------------
+
+def describe_machine(info):
+    docker = info.get("docker")
+    if docker in ("docker", "sudo docker"):
+        d = green("Docker " + (info.get("docker_version") or "ok")) + (dim(" (via sudo)") if docker.startswith("sudo") else "")
+    elif docker == "denied":
+        d = red("Docker installed, but this user cannot use it")
+    else:
+        d = red("Docker not installed")
+    parts = [info.get("os", "?"), "%s CPUs" % (info.get("cpus") or "?"), "%s GB RAM" % info.get("mem_gb"),
+             "%s GB free" % info.get("disk_gb")]
+    if info.get("gpu"):
+        parts.append("GPU " + info["gpu"])
+    return d, ", ".join(parts)
+
+
+def cmd_machine(args):
+    cfg = core.load_config()
+    if args.action == "add":
+        if args.name == "local":
+            raise NightshiftError("'local' is built in: use `--on local` to run on this computer.")
+        m = core.Machine(args.name, dest=args.dest, port=args.port, identity=args.identity)
+        print("Checking %s ..." % bold(args.dest))
+        info = core.check_machine(m)
+        d, facts = describe_machine(info)
+        ok("SSH works (%s)" % facts)
+        if info.get("docker") in ("docker", "sudo docker"):
+            ok(d)
+            m.docker = info["docker"]
+        else:
+            print("  %s %s" % (red("✗"), d))
+            print("\n  Install Docker there with:  " + bold("nightshift machine setup %s" % args.name))
+        cfg["machines"][args.name] = m.to_dict()
+        if args.default or not cfg.get("default_machine"):
+            cfg["default_machine"] = args.name
+        core.save_config(cfg)
+        print("\nMachine %s registered%s." % (bold(args.name), " (default)" if cfg["default_machine"] == args.name else ""))
+        print("Start a shift:  " + bold('nightshift run --goal "..." --done-when "<command that must pass>"'))
+    elif args.action == "ls":
+        if not cfg["machines"]:
+            print("No machines yet. Add one:  nightshift machine add NAME user@host")
+            return
+        for name, m in sorted(cfg["machines"].items()):
+            star = "*" if cfg.get("default_machine") == name else " "
+            print("%s %-16s %s%s" % (star, bold(name), m["dest"], "  -p %s" % m["port"] if m.get("port") else ""))
+    elif args.action == "rm":
+        if cfg["machines"].pop(args.name, None) is None:
+            raise NightshiftError("Unknown machine '%s'" % args.name)
+        if cfg.get("default_machine") == args.name:
+            cfg["default_machine"] = next(iter(cfg["machines"]), None)
+        core.save_config(cfg)
+        print("Removed %s (nothing was deleted on the machine itself)." % args.name)
+    elif args.action == "default":
+        core.get_machine(args.name, cfg)
+        cfg["default_machine"] = args.name
+        core.save_config(cfg)
+        print("Default machine is now %s." % bold(args.name))
+    elif args.action == "check":
+        names = [args.name] if args.name else (sorted(cfg["machines"]) or ["local"])
+        for name in names:
+            try:
+                info = core.check_machine(core.get_machine(name, cfg))
+                d, facts = describe_machine(info)
+                print("%s  %s  %s" % (bold(name.ljust(14)), d, dim(facts)))
+            except NightshiftError as exc:
+                print("%s  %s" % (bold(name.ljust(14)), red(str(exc).splitlines()[0])))
+    elif args.action == "setup":
+        m = core.get_machine(args.name, cfg)
+        print("Installing Docker on %s with the official get.docker.com script ..." % bold(args.name))
+        rc = core.install_docker(m)
+        if rc != 0:
+            raise NightshiftError("Docker installation failed (exit %d)." % rc)
+        # group membership needs a fresh login: drop the shared SSH connection
+        if not m.is_local:
+            subprocess.run(m.ssh_argv()[:-1] + ["-O", "exit", m.dest], stderr=subprocess.DEVNULL)
+        info = core.check_machine(m)
+        cfg["machines"][args.name]["docker"] = info["docker"] if info["docker"] in ("docker", "sudo docker") else "docker"
+        core.save_config(cfg)
+        ok(describe_machine(info)[0])
+
+
+# ----------------------------------------------------------------------------
+# run
+# ----------------------------------------------------------------------------
+
+def cmd_run(args):
+    goal = " ".join(args.goal_words) if args.goal_words else args.goal
+    if args.goal_file:
+        goal = Path(args.goal_file).read_text()
+    if not goal:
+        raise NightshiftError('Give the agent a goal:  nightshift run --goal "Make the test suite pass" --done-when "pytest -q"')
+    machine = core.get_machine(args.on)
+    print(bold("\n  nightshift") + dim("  starting a shift on %s\n" % machine.name))
+    record = core.launch(
+        machine, goal, checks=args.done_when, criteria=args.criteria, budget=args.budget,
+        max_iterations=args.max_sessions, max_cost=args.max_cost, agent=args.agent, agent_cmd=args.agent_cmd,
+        model=args.model, image=args.image, setup=args.setup, protect=args.protect, env=args.env,
+        docker_args=args.docker_arg, gpus=args.gpus, repo_dir=args.repo, no_repo=args.no_repo,
+        iteration_timeout=args.session_timeout, say=say)
+    ok("Shift started: %s" % bold(record["id"]))
+    print()
+    print("  %s  %s" % (dim("Goal     "), goal.strip().splitlines()[0][:100]))
+    for chk in args.done_when:
+        print("  %s  %s" % (dim("Done when"), chk))
+    for crit in args.criteria:
+        print("  %s  %s" % (dim("Done when"), crit))
+    print("  %s  %s" % (dim("Budget   "), fmt_dur(core.parse_duration(args.budget))))
+    print()
+    print("  Watch it      " + bold("nightshift ui") + dim("   or   ") + bold("nightshift logs -f"))
+    print("  Steer it      " + bold('nightshift tell "focus on the parser first"'))
+    print("  In the morning  " + bold("nightshift report --open") + dim("   then   ") + bold("nightshift pull"))
+    print()
+    print(dim("  The shift runs on %s by itself. You can close your laptop.\n" % machine.name))
+    if args.follow:
+        return follow_logs(machine, record["id"])
+
+
+# ----------------------------------------------------------------------------
+# inspect
+# ----------------------------------------------------------------------------
+
+def cmd_ls(args):
+    runs, errors = core.list_runs(args.on)
+    for name, err in errors.items():
+        print(yellow("! machine %s unreachable: %s" % (name, err.splitlines()[0][:100])), file=sys.stderr)
+    if args.json:
+        print(json.dumps(runs, indent=1))
+        return
+    if not runs:
+        print('No shifts yet. Start one:  nightshift run --goal "..." --done-when "..."')
+        return
+    print(dim("%-30s %-14s %-12s %-6s %-5s %-16s %s" % ("ID", "STATUS", "MACHINE", "DONE", "SESS", "TIME", "GOAL")))
+    for st in runs:
+        t = "%s / %s" % (fmt_dur(st.get("spent_seconds")), fmt_dur(st.get("budget_seconds"))) if st.get("budget_seconds") else "-"
+        goal = (st.get("goal") or "").strip().splitlines()[0][:50] if st.get("goal") else ""
+        print("%-30s %s %-12s %-6s %-5s %-16s %s" % (st["id"], status_text(st["status"], 14), st.get("machine", ""),
+                                                 progress(st), st.get("iteration", "-"), t, goal))
+
+
+def print_status(st):
+    print()
+    print("  %s  %s" % (bold(st["id"]), status_text(st["status"])) + (dim("  " + st.get("phase", "")) if st.get("phase") and st["status"] == "running" else ""))
+    if st.get("reason"):
+        print("  " + dim(st["reason"]))
+    print()
+    print("  " + (st.get("goal") or "").strip().replace("\n", "\n  "))
+    print()
+    budget = st.get("budget_seconds") or 0
+    line = "  %s on %s   %s of %s used   %s session(s)" % (
+        (st.get("agent") or {}).get("kind", "agent"), st.get("machine"), fmt_dur(st.get("spent_seconds")), fmt_dur(budget), st.get("iteration", 0))
+    if st.get("cost_usd"):
+        line += "   $%.2f" % st["cost_usd"]
+    d = st.get("diff") or {}
+    if d.get("files"):
+        line += "   %d files +%d -%d" % (d["files"], d["insertions"], d["deletions"])
+    print(dim(line))
+    print()
+    for chk in st.get("checks") or []:
+        print("  %s %s" % (green("✓") if chk["passed"] else red("✗"), chk["cmd"]))
+    for crit in st.get("criteria") or []:
+        mark = dim("?") if crit["passed"] is None else (green("✓") if crit["passed"] else red("✗"))
+        print("  %s %s" % (mark, crit["text"]))
+        if crit.get("evidence") and crit["passed"] is False:
+            print("      " + dim(crit["evidence"][:300]))
+    its = st.get("iterations") or []
+    if its:
+        print()
+        for it in its[-12:]:
+            dots = "".join(green("●") if x["passed"] else red("●") for x in it.get("checks") or [])
+            print("  %s %s %s  %s" % (dim("#%-3d" % it["n"]), dim((fmt_dur(it.get("duration")) if it.get("duration") else "…").rjust(7)),
+                                      dots, (it.get("headline") or "working ...")[:100]))
+    print()
+
+
+def cmd_status(args):
+    machine, rid = core.find_run(args.id)
+    if args.json:
+        print(json.dumps(core.get_state(machine, rid), indent=1))
+        return
+    while True:
+        st = core.get_state(machine, rid)
+        if args.watch:
+            sys.stdout.write("\033[2J\033[H")
+        print_status(st)
+        if not args.watch or st["status"] in core.TERMINAL:
+            return
+        time.sleep(5)
+
+
+def follow_logs(machine, rid):
+    try:
+        return machine.stream('tail -n 200 -F "$BASE"/%s/run.log 2>/dev/null' % rid)
+    except KeyboardInterrupt:
+        return 0
+
+
+def cmd_logs(args):
+    machine, rid = core.find_run(args.id)
+    if args.follow:
+        return follow_logs(machine, rid)
+    rel = "run.log" if args.session is None else "iterations/%03d/agent.log" % args.session
+    sys.stdout.write(core.read_file(machine, rid, rel, tail_bytes=args.bytes) or "(nothing logged yet)\n")
+
+
+def cmd_report(args):
+    machine, rid = core.find_run(args.id)
+    path = core.fetch_report(machine, rid)
+    if not path:
+        st = core.get_state(machine, rid)
+        print("The report is written when the shift ends. Current status: %s" % status_text(st["status"]))
+        print("See progress with:  nightshift status %s" % rid)
+        return 1
+    print(path)
+    if args.open:
+        webbrowser.open(path.as_uri())
+
+
+def cmd_pull(args):
+    machine, rid = core.find_run(args.id)
+    if args.archive:
+        size = core.pull_archive(machine, rid, args.archive)
+        print("Workspace saved to %s (%.1f MB)" % (args.archive, size / 1e6))
+        return
+    branch, count = core.pull(machine, rid, args.repo)
+    if not count:
+        print("The shift has not committed any changes yet.")
+        return
+    ok("Fetched %d commit(s) into local branch %s" % (count, bold(branch)))
+    print("\n  Review   " + bold("git diff HEAD...%s" % branch))
+    print("  Take it  " + bold("git merge %s" % branch) + "\n")
+
+
+def cmd_stop(args):
+    machine, rid = core.find_run(args.id)
+    print("Stopping %s (the agent is interrupted and a report is written) ..." % rid)
+    core.stop(machine, rid)
+    print("Stopped. Work so far is kept:  nightshift pull %s   |   continue later:  nightshift resume %s" % (rid, rid))
+
+
+def cmd_tell(args):
+    machine, rid = core.find_run(args.id)
+    core.tell(machine, rid, args.message)
+    print("Delivered. The agent reads it at the start of its next session.")
+
+
+def cmd_resume(args):
+    machine, rid = core.find_run(args.id)
+    if args.message:
+        core.tell(machine, rid, args.message)
+    core.resume(machine, rid, args.budget)
+    print("Shift %s resumed with %s more. Follow it:  nightshift logs -f %s" % (rid, fmt_dur(core.parse_duration(args.budget)), rid))
+
+
+def cmd_rm(args):
+    for prefix in args.ids:
+        machine, rid = core.find_run(prefix)
+        core.remove(machine, rid)
+        print("Removed %s (sandbox, workspace and logs deleted from %s)." % (rid, machine.name))
+
+
+def cmd_shell(args):
+    machine, rid = core.find_run(args.id)
+    script = "$DOCKER exec -it -w /workspace nightshift-%s bash" % rid
+    os.execvp(machine.argv(script, tty=True)[0], machine.argv(script, tty=True))
+
+
+def cmd_ui(args):
+    from . import server
+    server.serve(args.port, open_browser=not args.no_open, host=args.host)
+
+
+def cmd_config(args):
+    cfg = core.load_config()
+    if args.action == "slack":
+        slack = cfg.setdefault("slack", {})
+        for key in ("webhook", "bot_token", "channel"):
+            if getattr(args, key) is not None:
+                slack[key] = getattr(args, key) or None
+        core.save_config(cfg)
+        if args.test:
+            if not slack.get("webhook"):
+                raise NightshiftError("--test needs a webhook URL (nightshift config slack --webhook https://hooks.slack.com/...)")
+            req = urllib.request.Request(slack["webhook"], data=json.dumps(
+                {"text": ":crescent_moon: nightshift is connected. Reports from your shifts will arrive here."}).encode(),
+                headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=20).read()
+            ok("Test message sent")
+        shown = {k: ("set" if v else "not set") for k, v in slack.items()}
+        print("Slack: webhook %s, bot token %s, channel %s" % (shown.get("webhook", "not set"), shown.get("bot_token", "not set"),
+                                                           slack.get("channel") or "not set"))
+    elif args.action == "show":
+        safe = json.loads(json.dumps(cfg))
+        for k in ("webhook", "bot_token"):
+            if safe.get("slack", {}).get(k):
+                safe["slack"][k] = "***"
+        print(json.dumps(safe, indent=2))
+        print(dim("config: %s   credentials: %s" % (core.home() / "config.json", core.home() / "env")))
+
+
+def cmd_demo(args):
+    """A full shift with a scripted stand-in agent: no API key needed."""
+    src = core.PKG / "demo"
+    work = Path(tempfile.mkdtemp(prefix="nightshift-demo-"))
+    shutil.copytree(str(src), str(work / "textkit"))
+    repo = work / "textkit"
+    for cmd in (["init", "-q"], ["add", "-A"],
+                ["-c", "user.name=demo", "-c", "user.email=demo@example.com", "commit", "-q", "-m", "textkit: initial (with bugs)"]):
+        subprocess.run(["git", "-C", str(repo)] + cmd, check=True)
+    machine = core.get_machine(args.on or "local")
+    print(bold("\n  nightshift demo") + dim("  a toy project with 3 bugs, fixed by a scripted stand-in agent (no API key)\n"))
+    record = core.launch(
+        machine, "Make the textkit test suite pass without changing the tests.",
+        checks=["python3 -m unittest discover -s tests -q"], budget="10m", agent_cmd="python3 tools/fake_agent.py",
+        image=args.image, protect=["tests"], repo_dir=str(repo), say=say)
+    ok("Shift started: %s" % bold(record["id"]))
+    print("\n  Open the dashboard:  " + bold("nightshift ui") + "\n  Or follow along:     " + bold("nightshift logs -f") + "\n")
+    print(dim("  Demo repository: %s\n" % repo))
+
+
+# ----------------------------------------------------------------------------
+# parser
+# ----------------------------------------------------------------------------
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="nightshift", description="Give a coding agent a goal before bed. Wake up to a report.",
+                                formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""\
+quick start:
+  nightshift machine add mybox ubuntu@my-ec2-host        register a machine you can SSH into
+  nightshift run --goal "Make CI green" --done-when "make test" --budget 8h
+  nightshift ui                                          watch it in the browser
+  nightshift report --open && nightshift pull            the next morning
+""")
+    p.add_argument("--version", action="version", version="nightshift " + __version__)
+    sub = p.add_subparsers(dest="command", metavar="<command>")
+
+    m = sub.add_parser("machine", help="register and check machines")
+    ms = m.add_subparsers(dest="action", metavar="<action>")
+    ms.required = True
+    a = ms.add_parser("add", help="register a machine you can already SSH into")
+    a.add_argument("name", help="a short name you choose, e.g. gpu-box")
+    a.add_argument("dest", help="SSH destination: user@host or a Host alias from ~/.ssh/config")
+    a.add_argument("-p", "--port", type=int)
+    a.add_argument("-i", "--identity", help="private key file (optional; your ssh config and agent are used otherwise)")
+    a.add_argument("--default", action="store_true", help="make this the default machine")
+    ms.add_parser("ls", help="list machines")
+    a = ms.add_parser("rm", help="forget a machine")
+    a.add_argument("name")
+    a = ms.add_parser("default", help="choose the default machine")
+    a.add_argument("name")
+    a = ms.add_parser("check", help="check SSH, Docker and resources")
+    a.add_argument("name", nargs="?")
+    a = ms.add_parser("setup", help="install Docker on a machine")
+    a.add_argument("name")
+    m.set_defaults(func=cmd_machine)
+
+    r = sub.add_parser("run", help="start a shift: an agent works toward a goal in a sandbox")
+    r.add_argument("goal_words", nargs="*", metavar="GOAL", help="the goal (or use --goal / --goal-file)")
+    r.add_argument("-g", "--goal")
+    r.add_argument("-f", "--goal-file", help="read the goal from a file (Markdown is fine)")
+    r.add_argument("-d", "--done-when", action="append", default=[], metavar="CMD",
+                   help="a command that must exit 0 for the goal to count as done (repeatable)")
+    r.add_argument("-c", "--criteria", action="append", default=[], metavar="TEXT",
+                   help="an acceptance criterion in plain words, judged by an independent reviewer session (repeatable)")
+    r.add_argument("-b", "--budget", default="8h", help="time budget, e.g. 8h, 90m (default 8h)")
+    r.add_argument("--max-sessions", type=int, help="stop after this many agent sessions")
+    r.add_argument("--max-cost", type=float, metavar="USD", help="stop when the agent cost reaches this (agents that report cost)")
+    r.add_argument("--on", metavar="MACHINE", help="machine to run on (default: your default machine; 'local' = this computer)")
+    r.add_argument("--agent", default="claude", choices=["claude", "codex", "gemini"], help="coding agent (default claude)")
+    r.add_argument("--agent-cmd", metavar="CMD", help="use your own agent: a command that reads the prompt on stdin")
+    r.add_argument("--model", help="model name passed to the agent")
+    r.add_argument("--setup", metavar="CMD", help="command run once in the sandbox before work starts (install deps ...)")
+    r.add_argument("--protect", action="append", default=[], metavar="PATH",
+                   help="path the agent may not change, e.g. tests/ (changes are reverted; repeatable)")
+    r.add_argument("-e", "--env", action="append", default=[], metavar="NAME[=VALUE]", help="pass an environment variable into the sandbox")
+    r.add_argument("--image", help="use this Docker image instead of the default sandbox image")
+    r.add_argument("--gpus", metavar="all|N", help="give the sandbox GPUs (docker --gpus)")
+    r.add_argument("--docker-arg", action="append", default=[], metavar="ARG", help="extra argument for docker run (repeatable)")
+    r.add_argument("--session-timeout", default="45m", help="longest a single agent session may take (default 45m)")
+    r.add_argument("--repo", default=".", help="repository to send (default: current directory)")
+    r.add_argument("--no-repo", action="store_true", help="start from an empty workspace")
+    r.add_argument("--follow", action="store_true", help="follow the log after starting")
+    r.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("ls", help="list shifts on all machines")
+    s.add_argument("--on", metavar="MACHINE")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_ls)
+
+    def with_id(name, help, func):
+        sp = sub.add_parser(name, help=help)
+        sp.add_argument("id", nargs="?", help="shift id or prefix (default: the latest shift)")
+        sp.set_defaults(func=func)
+        return sp
+
+    s = with_id("status", "show progress of a shift", cmd_status)
+    s.add_argument("-w", "--watch", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s = with_id("logs", "show the shift log", cmd_logs)
+    s.add_argument("-f", "--follow", action="store_true")
+    s.add_argument("--session", type=int, help="show one agent session")
+    s.add_argument("--bytes", type=int, default=20000, help="how much of the end of the log to show")
+    s = with_id("report", "download the HTML morning report", cmd_report)
+    s.add_argument("--open", action="store_true", help="open it in the browser")
+    s = with_id("pull", "fetch the shift's branch into your repository", cmd_pull)
+    s.add_argument("--repo", default=".")
+    s.add_argument("--archive", metavar="FILE.tar.gz", help="download the whole workspace as an archive instead")
+    with_id("stop", "stop a shift (work is kept)", cmd_stop)
+    s = sub.add_parser("tell", help="send the agent a message for its next session")
+    s.add_argument("message")
+    s.add_argument("--id", help="shift id (default: the latest shift)")
+    s.set_defaults(func=cmd_tell)
+    s = with_id("resume", "continue a finished or stopped shift with more budget", cmd_resume)
+    s.add_argument("-b", "--budget", default="2h", help="extra time (default 2h)")
+    s.add_argument("-m", "--message", help="guidance for the agent")
+    s = sub.add_parser("rm", help="delete shifts and their sandboxes")
+    s.add_argument("ids", nargs="+")
+    s.set_defaults(func=cmd_rm)
+    with_id("shell", "open a shell inside a running sandbox", cmd_shell)
+
+    s = sub.add_parser("ui", help="open the dashboard")
+    s.add_argument("--port", type=int, default=7777)
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--no-open", action="store_true")
+    s.set_defaults(func=cmd_ui)
+
+    s = sub.add_parser("config", help="settings (Slack)")
+    cs = s.add_subparsers(dest="action", metavar="<action>")
+    cs.required = True
+    a = cs.add_parser("slack", help="where to send the morning report")
+    a.add_argument("--webhook", help="Slack incoming webhook URL")
+    a.add_argument("--bot-token", help="Slack bot token (xoxb-...), needed to attach report.html")
+    a.add_argument("--channel", help="channel ID for the bot token")
+    a.add_argument("--test", action="store_true", help="send a test message")
+    cs.add_parser("show", help="print the configuration")
+    s.set_defaults(func=cmd_config)
+
+    s = sub.add_parser("demo", help="try a complete shift in 1 minute, no API key needed")
+    s.add_argument("--on", metavar="MACHINE", help="default: local")
+    s.add_argument("--image", default="python:3.12", help="image with python3 and git (default python:3.12)")
+    s.set_defaults(func=cmd_demo)
+    return p
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 0
+    try:
+        return args.func(args) or 0
+    except NightshiftError as exc:
+        print(red("error: ") + str(exc), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:  # e.g. `nightshift logs | head`
+        try:
+            sys.stdout.close()
+        except OSError:
+            pass
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

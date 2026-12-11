@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>nightshift</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌙</text></svg>">
+<style>
+:root{--bg:#0d1017;--panel:#141922;--panel2:#1a202b;--line:#252d3a;--text:#e7eaf0;--muted:#8a94a6;--faint:#5d6778;
+--accent:#8b85ff;--accentbg:#221f4a;--ok:#3fcf8e;--okbg:#10291f;--bad:#ff7b72;--badbg:#2f1715;--warn:#f0b74a;--warnbg:#2e2410;
+--run:#58a6ff;--runbg:#11243b;--code:#0a0d13;--shadow:0 12px 40px rgba(0,0,0,.5)}
+@media(prefers-color-scheme:light){:root{--bg:#f5f6f8;--panel:#fff;--panel2:#f3f4f7;--line:#e3e6eb;--text:#1b2029;--muted:#667085;
+--faint:#98a2b3;--accent:#4f46e5;--accentbg:#ecebff;--ok:#12805c;--okbg:#e3f6ee;--bad:#c0362c;--badbg:#fdeceb;--warn:#a15c07;
+--warnbg:#fdf3dc;--run:#1d6fd1;--runbg:#e4f0fd;--code:#f2f4f7;--shadow:0 12px 40px rgba(20,30,50,.18)}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+#app{display:grid;grid-template-columns:320px 1fr;height:100vh}
+aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.brand{display:flex;align-items:center;gap:10px;padding:18px 18px 14px;font-weight:700;font-size:17px;letter-spacing:-.01em}
+.brand small{font-weight:400;color:var(--faint);font-size:12px;margin-left:auto}
+.btn{border:1px solid var(--line);background:var(--panel2);border-radius:8px;padding:7px 13px;font-weight:600;font-size:13px}
+.btn:hover{border-color:var(--faint)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{filter:brightness(1.1)}
+.btn.danger{color:var(--bad)}
+.btn:disabled{opacity:.5;cursor:default}
+.new{margin:0 14px 12px}
+.runs{overflow:auto;flex:1;padding:0 8px 12px}
+.run{display:block;width:100%;text-align:left;border:1px solid transparent;background:none;border-radius:10px;padding:10px 12px;margin-bottom:2px}
+.run:hover{background:var(--panel2)}
+.run.sel{background:var(--panel2);border-color:var(--line)}
+.run .g{font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.35}
+.run .m{color:var(--muted);font-size:12px;margin-top:5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--faint);flex:none}
+.dot.running,.dot.starting,.dot.finishing{background:var(--run);box-shadow:0 0 0 0 var(--run);animation:pulse 1.6s infinite}
+.dot.succeeded{background:var(--ok)}.dot.failed,.dot.lost,.dot.unreachable{background:var(--bad)}
+.dot.out_of_budget,.dot.stalled,.dot.blocked{background:var(--warn)}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--run) 60%,transparent)}100%{box-shadow:0 0 0 7px transparent}}
+.warnbox{margin:8px 14px;padding:8px 10px;border-radius:8px;background:var(--warnbg);color:var(--warn);font-size:12px}
+main{overflow:auto;min-width:0}
+.wrap{max-width:1080px;margin:0 auto;padding:28px 32px 60px}
+.empty{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:var(--muted);padding:40px}
+.empty h1{color:var(--text);font-size:24px;margin:14px 0 6px}
+.empty pre{text-align:left;margin-top:18px}
+.badge{display:inline-flex;align-items:center;gap:7px;padding:3px 11px;border-radius:999px;font-weight:650;font-size:12.5px;background:var(--panel2);color:var(--muted)}
+.badge.running,.badge.starting,.badge.finishing{background:var(--runbg);color:var(--run)}
+.badge.succeeded{background:var(--okbg);color:var(--ok)}
+.badge.failed,.badge.lost,.badge.unreachable{background:var(--badbg);color:var(--bad)}
+.badge.out_of_budget,.badge.stalled,.badge.blocked{background:var(--warnbg);color:var(--warn)}
+.head{display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+.actions{display:flex;gap:8px;flex:none}
+h1.goal{font-size:22px;line-height:1.35;margin:12px 0 6px;white-space:pre-wrap;letter-spacing:-.01em}
+.sub{color:var(--muted);font-size:13px}
+.bar{height:6px;border-radius:99px;background:var(--panel2);overflow:hidden;margin:18px 0 6px}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .6s}
+.barlabel{display:flex;justify-content:space-between;color:var(--muted);font-size:12px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.stat b{display:block;font-size:20px;letter-spacing:-.01em}
+.stat span{color:var(--muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.05em}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:22px 0 18px}
+.tab{background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;color:var(--muted);font-weight:600;margin-bottom:-1px}
+.tab.on{color:var(--text);border-color:var(--accent)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:16px}
+.card h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 12px;font-weight:650}
+.crit{display:grid;grid-template-columns:22px 1fr;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}
+.crit:last-child{border:0}
+.mark{width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;margin-top:2px;background:var(--panel2);color:var(--muted)}
+.mark.p{background:var(--okbg);color:var(--ok)}.mark.f{background:var(--badbg);color:var(--bad)}
+.crit small{display:block;color:var(--muted);margin-top:2px}
+code,.mono{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+code{background:var(--code);padding:1px 6px;border-radius:5px}
+.sess{display:grid;grid-template-columns:34px 1fr auto;gap:12px;padding:10px 8px;border-radius:8px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line)}
+.sess:hover,.sess.sel{background:var(--panel2)}
+.num{width:26px;height:26px;border-radius:50%;background:var(--panel2);color:var(--muted);display:flex;align-items:center;justify-content:center;font-size:11.5px;font-weight:700}
+.sess.sel .num{background:var(--accentbg);color:var(--accent)}
+.sess .meta{color:var(--muted);font-size:12px;margin-top:2px}
+.dots{display:flex;gap:4px;align-items:center}
+.dots i{width:9px;height:9px;border-radius:50%;background:var(--bad)}.dots i.p{background:var(--ok)}
+.spin{width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--run);border-radius:50%;animation:rot .8s linear infinite;display:inline-block}
+@keyframes rot{to{transform:rotate(360deg)}}
+pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow:auto;margin:0;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+pre.log{max-height:62vh}
+.subtabs{display:flex;gap:6px;margin-bottom:10px}
+.chip{border:1px solid var(--line);background:none;border-radius:99px;padding:3px 12px;font-size:12.5px;color:var(--muted);font-weight:600}
+.chip.on{background:var(--accentbg);border-color:transparent;color:var(--accent)}
+.add{color:var(--ok)}.del{color:var(--bad)}.hunk{color:var(--accent)}.tool{color:var(--run)}.ts{color:var(--faint)}
+iframe{width:100%;height:78vh;border:1px solid var(--line);border-radius:12px;background:#fff}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--text);padding:0;width:min(620px,92vw);box-shadow:var(--shadow)}
+dialog::backdrop{background:rgba(0,0,0,.55)}
+dialog form{padding:22px 24px}
+dialog h3{margin:0 0 4px;font-size:18px}
+label{display:block;font-weight:600;font-size:12.5px;margin:14px 0 5px}
+label small{font-weight:400;color:var(--muted)}
+input,textarea,select{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:8px 10px;font:inherit}
+textarea{min-height:84px;resize:vertical}
+input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+.joblog{margin-top:14px;font-size:12.5px;color:var(--muted)}
+.err{color:var(--bad);margin-top:10px;white-space:pre-wrap}
+.events{font-size:12.5px;color:var(--muted)}
+.events div{padding:3px 0;display:grid;grid-template-columns:70px 1fr;gap:8px}
+.cols{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:16px;align-items:start}
+@media(max-width:900px){#app{grid-template-columns:1fr}aside{max-height:38vh}.cols{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <div class="brand"><span>🌙</span> nightshift <small id="version"></small></div>
+    <button class="btn primary new" id="newBtn">+ New shift</button>
+    <div id="warn"></div>
+    <div class="runs" id="runs"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<dialog id="newDlg"><form method="dialog" id="newForm">
+  <h3>Start a shift</h3>
+  <div class="sub">An agent works toward this goal in a sandbox until the definition of done is met or the budget runs out.</div>
+  <label>Goal</label>
+  <textarea name="goal" required placeholder="Make the test suite pass on Python 3.13 without changing public APIs."></textarea>
+  <label>Done when these commands exit 0 <small>one per line</small></label>
+  <textarea name="checks" style="min-height:52px" class="mono" placeholder="pytest -q"></textarea>
+  <label>...and a reviewer agrees that <small>plain words, one per line, optional</small></label>
+  <textarea name="criteria" style="min-height:52px" placeholder="The README documents every new option."></textarea>
+  <div class="row">
+    <div><label>Machine</label><select name="machine"></select></div>
+    <div><label>Agent</label><select name="agent"><option>claude</option><option>codex</option><option>gemini</option></select></div>
+    <div><label>Budget</label><input name="budget" value="8h"></div>
+  </div>
+  <label>Repository on this computer <small>empty = start from an empty workspace</small></label>
+  <input name="repo" class="mono" placeholder="/path/to/your/repo">
+  <label>Protected paths <small>the agent may not change these, e.g. tests/ (space separated)</small></label>
+  <input name="protect" class="mono" placeholder="tests/">
+  <div class="joblog" id="jobLog"></div>
+  <div class="err" id="jobErr"></div>
+  <div class="foot"><button class="btn" type="button" id="newCancel">Cancel</button><button class="btn primary" id="newGo" type="submit">Start shift</button></div>
+</form></dialog>
+
+<dialog id="tellDlg"><form method="dialog" id="tellForm">
+  <h3 id="tellTitle">Tell the agent</h3>
+  <div class="sub" id="tellSub">It reads your message at the start of its next session and treats it as an instruction.</div>
+  <div id="resumeRow" style="display:none"><label>Extra budget</label><input name="budget" value="2h"></div>
+  <label>Message</label>
+  <textarea name="text" placeholder="Skip the Windows build for now and focus on the parser."></textarea>
+  <div class="err" id="tellErr"></div>
+  <div class="foot"><button class="btn" type="button" id="tellCancel">Cancel</button><button class="btn primary" type="submit" id="tellGo">Send</button></div>
+</form></dialog>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const S = {runs: [], sel: location.hash.slice(1) || null, run: null, tab: 'overview', sess: null, sessTab: 'agent', files: {}, lastMain: '', lastRuns: ''};
+const LABEL = {succeeded:'Goal achieved', running:'Working', starting:'Starting', finishing:'Writing report', out_of_budget:'Out of budget',
+  stalled:'Stalled', blocked:'Blocked: needs you', stopped:'Stopped', failed:'Failed', lost:'Sandbox lost', unreachable:'Machine unreachable'};
+const TERMINAL = ['succeeded','out_of_budget','stalled','blocked','stopped','failed'];
+
+function dur(s){ s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
+  return h ? `${h}h ${String(m).padStart(2,'0')}m` : m ? `${m}m ${String(x).padStart(2,'0')}s` : `${x}s`; }
+function ago(iso){ if(!iso) return ''; const d = (Date.now() - Date.parse(iso))/1000;
+  return d < 90 ? 'just now' : d < 5400 ? Math.round(d/60)+' min ago' : d < 129600 ? Math.round(d/3600)+' h ago' : Math.round(d/86400)+' d ago'; }
+
+async function api(path, body){
+  const opt = body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json','X-Nightshift':'1'}, body: JSON.stringify(body)};
+  const r = await fetch(path, opt);
+  const ct = r.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await r.json() : await r.text();
+  if(!r.ok) throw new Error(data && data.error ? data.error : 'request failed ('+r.status+')');
+  return data;
+}
+
+function renderRuns(){
+  const html = S.runs.map(r => `<button class="run ${r.id===S.sel?'sel':''}" data-id="${esc(r.id)}">
+      <div class="g">${esc((r.goal||r.id).trim())}</div>
+      <div class="m"><span class="dot ${esc(r.status)}"></span><span>${esc(LABEL[r.status]||r.status)}</span>
+        <span>·</span><span>${esc(r.machine||'')}</span>
+        ${r.total ? `<span>·</span><span>${r.passed}/${r.total} done</span>` : ''}
+        ${r.started_at ? `<span>·</span><span>${esc(ago(r.started_at))}</span>` : ''}</div></button>`).join('')
+    || '<div class="sub" style="padding:14px">No shifts yet.</div>';
+  if(html !== S.lastRuns){ $('#runs').innerHTML = html; S.lastRuns = html; }
+}
+
+function colorLog(text){
+  return esc(text).split('\n').map(l =>
+    /^\[\d\d:\d\d:\d\d\]/.test(l) ? `<span class="ts">${l.slice(0,10)}</span>${l.slice(10)}` :
+    /^  &gt; /.test(l) ? `<span class="tool">${l}</span>` : l).join('\n');
+}
+function colorDiff(text){
+  return esc(text).split('\n').map(l => l.startsWith('+') && !l.startsWith('+++') ? `<span class="add">${l}</span>` :
+    l.startsWith('-') && !l.startsWith('---') ? `<span class="del">${l}</span>` : l.startsWith('@@') ? `<span class="hunk">${l}</span>` : l).join('\n');
+}
+
+function sessFile(){ const n = String(S.sess).padStart(3,'0');
+  return {agent:`iterations/${n}/agent.log`, checks:`iterations/${n}/checks.log`, diff:`iterations/${n}/diff.patch`, prompt:`iterations/${n}/agent.prompt.md`}[S.sessTab]; }
+
+function renderMain(){
+  const r = S.run;
+  if(!S.sel || !r){
+    const html = `<div class="empty"><div style="font-size:54px">🌙</div><h1>Give it a goal before bed.</h1>
+      <div>Wake up to a report. Start a shift here, or from your terminal:</div>
+      <pre>nightshift machine add mybox ubuntu@your-host
+nightshift run --goal "Make CI green" --done-when "make test"</pre></div>`;
+    if(S.lastMain !== html){ $('#main').innerHTML = html; S.lastMain = html; }
+    return;
+  }
+  const live = !TERMINAL.includes(r.status) && r.status !== 'lost';
+  const pct = r.budget_seconds ? Math.min(100, 100 * (r.spent_seconds||0) / r.budget_seconds) : 0;
+  const checks = r.checks || [], crit = r.criteria || [], its = r.iterations || [];
+  const base = Object.fromEntries((r.baseline||[]).map(c => [c.cmd, c]));
+  const passed = checks.filter(c => c.passed).length + crit.filter(c => c.passed).length, total = checks.length + crit.length;
+  const d = r.diff || {};
+  const critHtml = checks.map(c => `<div class="crit"><div class="mark ${c.passed?'p':'f'}">${c.passed?'✓':'✕'}</div><div><code>${esc(c.cmd)}</code>
+        <small>exit ${esc(c.exit_code)}${base[c.cmd] ? ' · was ' + (base[c.cmd].passed ? 'passing' : 'failing') + ' before the shift' : ''}</small></div></div>`).join('')
+    + crit.map(c => `<div class="crit"><div class="mark ${c.passed===true?'p':c.passed===false?'f':''}">${c.passed===true?'✓':c.passed===false?'✕':'?'}</div>
+        <div>${esc(c.text)}<small>${c.passed==null ? 'Judged by a reviewer session once the checks pass' : 'Reviewer: ' + esc(c.evidence||'')}</small></div></div>`).join('')
+    || '<div class="sub">No criteria.</div>';
+  const sessHtml = its.slice().reverse().map(it => `<button class="sess ${S.sess===it.n?'sel':''}" data-n="${it.n}">
+      <div class="num">${it.n}</div>
+      <div><div>${esc(it.headline || (it.status==='running' ? 'Working ...' : ''))}</div>
+        <div class="meta">${it.duration ? dur(it.duration) : 'in progress'} · ${it.files||0} file${it.files===1?'':'s'} <span class="add">+${it.insertions||0}</span> <span class="del">−${it.deletions||0}</span>
+        ${it.cost_usd ? ' · $'+it.cost_usd.toFixed(2) : ''}${it.reverted && it.reverted.length ? ' · restored '+it.reverted.length+' protected file(s)' : ''}${it.timed_out ? ' · hit session time limit' : ''}</div></div>
+      <div class="dots">${it.status==='running' ? '<span class="spin"></span>' : (it.checks||[]).map(c => `<i class="${c.passed?'p':''}" title="${esc(c.cmd)}"></i>`).join('')}</div></button>`).join('')
+    || `<div class="sub">${live ? 'Setting up the sandbox ...' : 'No sessions ran.'}</div>`;
+  const events = (r.events||[]).slice(-8).reverse().map(e => `<div><span>${esc((e.at||'').slice(11,19))}</span><span>${esc(e.text)}</span></div>`).join('');
+
+  let body = '';
+  if(S.tab === 'overview'){
+    const detail = S.sess ? `<div class="card"><h2>Session ${S.sess}</h2><div class="subtabs">
+        ${[['agent','Agent log'],['checks','Checks'],['diff','Diff'],['prompt','Prompt']].map(([k,l]) => `<button class="chip ${S.sessTab===k?'on':''}" data-st="${k}">${l}</button>`).join('')}</div>
+        <pre class="log" id="sessPre"></pre></div>` : '';
+    body = `<div class="cols"><div>
+        <div class="card"><h2>Definition of done</h2>${critHtml}</div>
+        <div class="card"><h2>Activity</h2><div class="events">${events || 'Nothing yet.'}</div></div></div>
+      <div><div class="card"><h2>Sessions</h2>${sessHtml}</div></div></div>${detail}`;
+  } else if(S.tab === 'log'){ body = `<pre class="log" id="filePre" style="max-height:72vh"></pre>`;
+  } else if(S.tab === 'notes'){ body = `<div class="sub" style="margin-bottom:10px">The agent's memory between sessions. It reads and rewrites this file every session.</div><pre class="log" id="filePre"></pre>`;
+  } else if(S.tab === 'report'){ body = TERMINAL.includes(r.status) ? `<iframe src="/api/runs/${encodeURIComponent(r.id)}/report" title="report"></iframe>`
+      : `<div class="card sub">The morning report is written when the shift ends.</div>`; }
+
+  const key = JSON.stringify([r, S.tab, S.sess, S.sessTab]);
+  if(key === S.lastMain){ fillFiles(); return; }
+  S.lastMain = key;
+  const keep = {}; ['sessPre','filePre'].forEach(id => { const el = document.getElementById(id); if(el) keep[id] = {html: el.innerHTML, top: el.scrollTop, pinned: el.scrollTop + el.clientHeight >= el.scrollHeight - 30, key: el.dataset.key}; });
+  const mainTop = $('#main').scrollTop;
+  $('#main').innerHTML = `<div class="wrap">
+    <div class="head"><div><span class="badge ${esc(r.status)}"><span class="dot ${esc(r.status)}"></span>${esc(LABEL[r.status]||r.status)}${live && r.phase && !['working','starting'].includes(r.phase) ? ' · '+esc(r.phase) : ''}</span></div>
+      <div class="actions">
+        ${live ? '<button class="btn" id="tellBtn">Tell the agent</button><button class="btn danger" id="stopBtn">Stop</button>' : ''}
+        ${!live && r.status!=='unreachable' ? '<button class="btn" id="resumeBtn">Resume</button>' : ''}
+        <button class="btn" id="copyBtn" title="Copy the command that fetches the result into your repository">Copy pull command</button></div></div>
+    <h1 class="goal">${esc((r.goal||'').trim())}</h1>
+    <div class="sub">${esc(r.id)} · ${esc((r.agent||{}).kind||'agent')}${(r.agent||{}).model ? ' ('+esc(r.agent.model)+')' : ''} on <b>${esc(r.machine)}</b>${r.started_at ? ' · started '+esc(ago(r.started_at)) : ''}${r.reason ? ' · '+esc(r.reason) : ''}</div>
+    <div class="bar"><i style="width:${pct}%"></i></div>
+    <div class="barlabel"><span>${dur(r.spent_seconds)} worked</span><span>budget ${dur(r.budget_seconds)}</span></div>
+    <div class="stats">
+      <div class="stat"><b>${passed} / ${total}</b><span>Criteria met</span></div>
+      <div class="stat"><b>${r.iteration||0}</b><span>Sessions</span></div>
+      <div class="stat"><b>${d.files||0} <small class="add">+${d.insertions||0}</small> <small class="del">−${d.deletions||0}</small></b><span>Files changed</span></div>
+      <div class="stat"><b>${r.cost_usd ? '$'+r.cost_usd.toFixed(2) : '—'}</b><span>Agent cost</span></div></div>
+    <div class="tabs">${[['overview','Overview'],['log','Live log'],['notes','Agent notes'],['report','Report']].map(([k,l]) => `<button class="tab ${S.tab===k?'on':''}" data-tab="${k}">${l}</button>`).join('')}</div>
+    ${body}</div>`;
+  $('#main').scrollTop = mainTop;
+  for(const id in keep){ const el = document.getElementById(id); if(el && keep[id].key === currentKey(id)){ el.innerHTML = keep[id].html; el.dataset.key = keep[id].key; el.scrollTop = keep[id].pinned ? el.scrollHeight : keep[id].top; } }
+  fillFiles();
+}
+
+function currentKey(id){ return id === 'sessPre' ? `${S.sel}:${sessFile()}` : `${S.sel}:${S.tab}`; }
+
+async function fillFiles(){
+  const jobs = [];
+  if(S.tab === 'overview' && S.sess) jobs.push(['sessPre', sessFile(), S.sessTab === 'diff' ? colorDiff : S.sessTab === 'agent' ? colorLog : esc]);
+  if(S.tab === 'log') jobs.push(['filePre', 'run.log', colorLog]);
+  if(S.tab === 'notes') jobs.push(['filePre', 'notes.md', esc]);
+  for(const [id, path, fmt] of jobs){
+    const key = currentKey(id);
+    try{
+      const text = await api(`/api/runs/${encodeURIComponent(S.sel)}/file?path=${encodeURIComponent(path)}&tail=400000`);
+      const el = document.getElementById(id);
+      if(!el || currentKey(id) !== key) continue;
+      const html = text ? fmt(text) : '<span class="ts">Nothing here yet.</span>';
+      if(el.dataset.html !== String(text.length) + key){
+        const first = el.dataset.key !== key, pinned = first || el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+        el.innerHTML = html; el.dataset.html = String(text.length) + key; el.dataset.key = key;
+        if(pinned && path !== 'notes.md' && !/prompt|diff/.test(path)) el.scrollTop = el.scrollHeight;
+      }
+    }catch(e){}
+  }
+}
+
+async function refresh(){
+  try{
+    const data = await api('/api/runs');
+    S.runs = data.runs; S.meta = data;
+    $('#version').textContent = 'v' + data.version;
+    const errs = Object.entries(data.errors || {});
+    $('#warn').innerHTML = errs.map(([m]) => `<div class="warnbox">Cannot reach machine <b>${esc(m)}</b> over SSH.</div>`).join('');
+    if(S.sel && !S.runs.find(r => r.id === S.sel)) { S.sel = null; S.run = null; }
+    if(!S.sel && S.runs.length && !S.userCleared){ select(S.runs[0].id, true); }
+    renderRuns();
+    if(S.sel){ try{ S.run = await api('/api/runs/' + encodeURIComponent(S.sel)); }catch(e){ S.run = S.runs.find(r => r.id === S.sel) || null; } }
+    renderMain();
+  }catch(e){ $('#warn').innerHTML = `<div class="warnbox">${esc(e.message)}</div>`; }
+}
+
+function select(id, quiet){
+  S.sel = id; S.run = S.runs.find(r => r.id === id) || null; S.sess = null; S.sessTab = 'agent'; S.tab = 'overview';
+  history.replaceState(null, '', '#' + id);
+  S.lastRuns = ''; renderRuns();
+  if(!quiet) refresh();
+}
+
+document.addEventListener('click', async ev => {
+  const t = ev.target.closest('button'); if(!t) return;
+  if(t.classList.contains('run')) return select(t.dataset.id);
+  if(t.dataset.tab){ S.tab = t.dataset.tab; return renderMain(); }
+  if(t.dataset.n){ const n = +t.dataset.n; S.sess = S.sess === n ? null : n; S.sessTab = 'agent'; renderMain();
+    const pre = document.getElementById('sessPre'); if(pre) pre.scrollIntoView({behavior:'smooth', block:'nearest'}); return; }
+  if(t.dataset.st){ S.sessTab = t.dataset.st; return renderMain(); }
+  if(t.id === 'stopBtn'){ if(!confirm('Stop this shift? Work so far is kept and a report is written.')) return;
+    t.disabled = true; t.textContent = 'Stopping ...'; try{ await api(`/api/runs/${S.sel}/stop`, {}); }catch(e){ alert(e.message); } return refresh(); }
+  if(t.id === 'tellBtn' || t.id === 'resumeBtn'){ const res = t.id === 'resumeBtn'; S.dialogMode = res ? 'resume' : 'tell';
+    $('#tellTitle').textContent = res ? 'Resume this shift' : 'Tell the agent';
+    $('#tellSub').textContent = res ? 'The sandbox is restarted with its workspace and notes intact, and the agent keeps going.' : 'It reads your message at the start of its next session and treats it as an instruction.';
+    $('#resumeRow').style.display = res ? '' : 'none'; $('#tellGo').textContent = res ? 'Resume' : 'Send'; $('#tellErr').textContent = '';
+    $('#tellForm').text.value = ''; return $('#tellDlg').showModal(); }
+  if(t.id === 'copyBtn'){ await navigator.clipboard.writeText('nightshift pull ' + S.sel).catch(() => {}); t.textContent = 'Copied: nightshift pull ' + S.sel; return; }
+  if(t.id === 'newBtn'){ const f = $('#newForm'); const sel = f.machine; sel.innerHTML = (S.meta ? S.meta.machines : ['local']).map(m => `<option ${S.meta && m===S.meta.default_machine?'selected':''}>${esc(m)}</option>`).join('');
+    $('#jobLog').innerHTML = ''; $('#jobErr').textContent = ''; $('#newGo').disabled = false; return $('#newDlg').showModal(); }
+  if(t.id === 'newCancel') return $('#newDlg').close();
+  if(t.id === 'tellCancel') return $('#tellDlg').close();
+});
+
+$('#tellForm').addEventListener('submit', async ev => {
+  ev.preventDefault(); const f = ev.target;
+  try{
+    if(S.dialogMode === 'resume') await api(`/api/runs/${S.sel}/resume`, {text: f.text.value, budget: f.budget.value});
+    else await api(`/api/runs/${S.sel}/tell`, {text: f.text.value});
+    $('#tellDlg').close(); refresh();
+  }catch(e){ $('#tellErr').textContent = e.message; }
+});
+
+$('#newForm').addEventListener('submit', async ev => {
+  ev.preventDefault(); const f = ev.target; const lines = v => v.split('\n').map(s => s.trim()).filter(Boolean);
+  $('#newGo').disabled = true; $('#jobErr').textContent = ''; $('#jobLog').innerHTML = '<span class="spin"></span> Contacting the machine ...';
+  try{
+    const {job} = await api('/api/runs', {goal: f.goal.value, checks: lines(f.checks.value), criteria: lines(f.criteria.value), machine: f.machine.value,
+      agent: f.agent.value, budget: f.budget.value, repo: f.repo.value.trim(), protect: f.protect.value.split(/\s+/).filter(Boolean)});
+    for(;;){
+      await new Promise(r => setTimeout(r, 800));
+      const j = await api('/api/jobs/' + job);
+      $('#jobLog').innerHTML = j.lines.map(l => '✓ ' + esc(l)).join('<br>') + (j.done ? '' : '<br><span class="spin"></span>');
+      if(j.done){ if(j.error){ $('#jobErr').textContent = j.error; $('#newGo').disabled = false; } else { $('#newDlg').close(); f.reset(); await refresh(); select(j.run_id); } break; }
+    }
+  }catch(e){ $('#jobErr').textContent = e.message; $('#newGo').disabled = false; }
+});
+
+refresh();
+setInterval(() => { if(!document.hidden) refresh(); }, 3000);
+</script>
+</body>
+</html>

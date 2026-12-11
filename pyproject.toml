@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nightshift-agent"
+version = "0.1.0"
+description = "Give a coding agent a goal before bed. It works all night in a sandbox on your own machine and reports in the morning."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.8"
+dependencies = []
+keywords = ["ai", "agents", "claude-code", "codex", "sandbox", "ssh", "docker", "automation"]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Environment :: Console",
+  "Topic :: Software Development",
+]
+
+[project.scripts]
+nightshift = "nightshift.cli:main"
+
+[tool.setuptools]
+packages = ["nightshift"]
+
+[tool.setuptools.package-data]
+nightshift = ["sandbox/*", "ui/*", "demo/**/*", "demo/*"]
